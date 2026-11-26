@@ -2,16 +2,27 @@ query Project($id: String!) {
   project(id: $id) {
     id
     name
+    workspaceId
     deletedAt
     workspace {
       name
+    }
+    buckets {
+      edges {
+        node {
+          id
+          name
+        }
+      }
     }
     environments {
       edges {
         node {
           id
           name
+          canAccess
           deletedAt
+          unmergedChangesCount
         }
       }
     }
@@ -20,63 +31,6 @@ query Project($id: String!) {
         node {
           id
           name
-          serviceInstances {
-            edges {
-              node {
-                id
-                serviceId
-                serviceName
-                environmentId
-                latestDeployment {
-                  canRedeploy
-                  id
-                  meta
-                  status
-                  deploymentStopped
-                }
-                source {
-                  repo
-                  image
-                }
-                domains {
-                  serviceDomains {
-                    id
-                    domain
-                    targetPort
-                  }
-                  customDomains {
-                    id
-                    domain
-                    targetPort
-                  }
-                }
-                cronSchedule
-                nextCronRunAt
-                startCommand
-              }
-            }
-          }
-        }
-      }
-    }
-    volumes {
-      edges {
-        node {
-          volumeInstances {
-            edges {
-              node {
-                serviceId
-                mountPath
-                environmentId
-                currentSizeMB
-                sizeMB
-                volume {
-                  name
-                  id
-                }
-              }
-            }
-          }
         }
       }
     }

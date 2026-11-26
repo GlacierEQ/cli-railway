@@ -1,4 +1,5 @@
 use super::*;
+use crate::controllers::project::ProjectEnvironmentInstances;
 use crate::{
     mutations::service_create::ServiceSourceInput,
     subscription::subscribe_graphql,
@@ -13,15 +14,19 @@ use crate::{
     },
 };
 use anyhow::bail;
+use croner::Cron;
 use futures::StreamExt;
 use indoc::{formatdoc, writedoc};
 use is_terminal::IsTerminal;
 use queries::project::{ProjectProject, ProjectProjectEnvironmentsEdges};
 use std::io::Write as _;
+use std::str::FromStr;
 use std::{fmt::Write as _, path::Path};
 use tokio_util::sync::CancellationToken;
+
 pub async fn new(
     environment: &ProjectProjectEnvironmentsEdges,
+    environment_instances: &ProjectEnvironmentInstances,
     project: ProjectProject,
     args: New,
 ) -> Result<()> {
@@ -40,9 +45,9 @@ pub async fn new(
 
     if args.watch {
         watch_for_file_changes(
-            project,
             service_id,
             environment,
+            environment_instances,
             info,
             args.path,
             args.terminal,
@@ -123,7 +128,7 @@ async fn create_service(
             branch: None,
             name: args.name.clone(),
             project_id: project.id.clone(),
-            environment_id: environment.node.id.clone(),
+            environment_id: Some(environment.node.id.clone()),
             source: Some(ServiceSourceInput {
                 image: Some(image.to_string()),
                 repo: None,
@@ -179,6 +184,7 @@ async fn create_domain_if_requested(
         mutations::service_domain_create::Variables {
             service_id: service_id.to_string(),
             environment_id: environment.node.id.clone(),
+            target_port: None,
         },
     )
     .await?;
@@ -256,9 +262,10 @@ fn append_domain_info(info: &mut String, domain: &Option<String>) {
 
 fn append_cron_info(info: &mut String, cron: &Option<String>) {
     if let Some(cron) = cron {
-        let description =
-            cron_descriptor::cronparser::cron_expression_descriptor::get_description_cron(cron)
-                .expect("cron is not valid");
+        let description = Cron::from_str(cron)
+            .expect("Failed to parse cron expression")
+            .describe();
+
         writedoc!(
             info,
             "
@@ -272,16 +279,16 @@ fn append_cron_info(info: &mut String, cron: &Option<String>) {
 }
 
 pub async fn watch_for_file_changes(
-    project: ProjectProject,
     service_id: String,
     environment: &ProjectProjectEnvironmentsEdges,
+    environment_instances: &ProjectEnvironmentInstances,
     info: String,
     path: PathBuf,
     terminal: bool,
 ) -> Result<()> {
     if terminal {
         clear()?;
-        if let Some(f) = common::find_service(&project, environment, &service_id) {
+        if let Some(f) = common::find_service(environment_instances, &service_id) {
             if let Some(ld) = f.latest_deployment {
                 display_deployment_info(info.as_str(), &ld.status.into(), ld.deployment_stopped);
             }
@@ -337,7 +344,7 @@ async fn handle_function_change(
     let configs = Configs::new()?;
     let client = GQLClient::new_authorized(&configs)?;
 
-    post_graphql::<mutations::FunctionUpdate, _>(
+    post_graphql_skip_none::<mutations::FunctionUpdate, _>(
         &client,
         configs.get_backboard(),
         mutations::function_update::Variables {
@@ -384,11 +391,11 @@ fn clear() -> Result<(), anyhow::Error> {
 
 async fn monitor_deployment_status(
     stream: impl futures::Stream<
-            Item = Result<
-                graphql_client::Response<subscriptions::deployment::ResponseData>,
-                graphql_ws_client::Error,
-            >,
-        > + Unpin,
+        Item = Result<
+            graphql_client::Response<subscriptions::deployment::ResponseData>,
+            graphql_ws_client::Error,
+        >,
+    > + Unpin,
     cancel_token: CancellationToken,
     info: String,
 ) {
@@ -534,7 +541,7 @@ fn prompt(args: New) -> Result<Arguments> {
     }
     .map(|s| s.trim().to_owned());
     if let Some(cron) = &cron {
-        let schedule = croner::Cron::new(cron).parse();
+        let schedule = Cron::from_str(cron);
         if let Ok(schedule) = schedule {
             let now = chrono::Utc::now();
 
@@ -543,7 +550,10 @@ fn prompt(args: New) -> Result<Arguments> {
             let second = schedule.find_next_occurrence(&first, false)?;
             let interval = second.signed_duration_since(first);
             if interval < chrono::Duration::minutes(5) {
-                bail!("Cron schedule runs too frequently (every {} minutes). Minimum interval is 5 minutes.", interval.num_minutes())
+                bail!(
+                    "Cron schedule runs too frequently (every {} minutes). Minimum interval is 5 minutes.",
+                    interval.num_minutes()
+                )
             }
         } else {
             bail!("Invalid cron schedule")
@@ -574,6 +584,7 @@ fn prompt(args: New) -> Result<Arguments> {
     } else {
         false
     };
+
     Ok(Arguments {
         terminal,
         name,

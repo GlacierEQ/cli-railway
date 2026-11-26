@@ -6,10 +6,18 @@ on:
 env:
   MACOSX_DEPLOYMENT_TARGET: 10.7
 
+# The repo's default GITHUB_TOKEN permission is read-only, so every job that
+# writes declares it below rather than relying on a repo-wide write default.
+permissions:
+  contents: read
+
 jobs:
   create-release:
     name: Create Draft Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the draft GitHub release
+      pull-requests: read # changelog builder lists the merged PRs
     outputs:
       railway_version: ${{ env.CLI_VERSION }}
 
@@ -50,6 +58,8 @@ jobs:
     name: Build Release Assets
     needs: ["create-release"]
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write # gh release upload
     env:
         RUSTFLAGS: ${{ matrix.rustflags || '' }}
     strategy:
@@ -183,10 +193,29 @@ jobs:
         run: |
           gh release upload "${{ needs.create-release.outputs.railway_version }}" "railway-${{ needs.create-release.outputs.railway_version }}-amd64.deb"
 
-  publish-release:
-    name: Publish Release
+  publish-crates:
+    name: Publish to crates.io
     needs: ["create-release", "build-release"]
     runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish
+
+  publish-release:
+    name: Publish Release
+    needs: ["create-release", "build-release", "publish-crates"]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # gh release edit --draft=false
 
     steps:
       - name: Publish Release
@@ -199,31 +228,22 @@ jobs:
     name: Publish NPM
     needs: ["create-release", "build-release", "publish-release"]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Use Node.js
-        uses: actions/setup-node@v1
+        uses: actions/setup-node@v6
         with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org/
-
-      - name: Setup Git user
-        run: |
-          git config --global user.name "Github Bot"
-          git config --global user.email "github-bot@railway.app"
-
-      - name: Create .npmrc file
-        run: echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > .npmrc
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
 
       - name: NPM publish
         run: npm publish --access public
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   notify-release:
     name: Notify Release
